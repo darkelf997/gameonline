@@ -1,0 +1,189 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Auth tables compatible with Lucia v3
+model User {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  username       String    @unique
+  hashedPassword String
+  displayName    String
+  role           Role      @default(USER)
+  perks          PerkLevel @default(MEMBER)
+  credits        Int       @default(0)
+  referralCode   String    @unique
+  referredById   String?
+  referredBy     User?     @relation("UserReferrals", fields: [referredById], references: [id])
+  referrals      User[]    @relation("UserReferrals")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  sessions       Session[]
+  keys           Key[]
+  orders         Order[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+}
+
+model Key {
+  id             String  @id
+  userId         String
+  user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hashedPassword String?
+}
+
+enum Role {
+  ADMIN
+  USER
+  VIP
+  RESELLER
+}
+
+enum PerkLevel {
+  MEMBER
+  VIP
+  SULTAN
+}
+
+// Catalog
+model Game {
+  id          String       @id @default(cuid())
+  slug        String       @unique
+  name        String
+  imageUrl    String?
+  description String?
+  servers     GameServer[]
+  items       Item[]
+  orders      Order[]
+  active      Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+}
+
+model GameServer {
+  id     String  @id @default(cuid())
+  gameId String
+  game   Game    @relation(fields: [gameId], references: [id])
+  name   String
+  region String?
+  orders Order[]
+}
+
+model Item {
+  id                String             @id @default(cuid())
+  gameId            String
+  game              Game               @relation(fields: [gameId], references: [id])
+  sku               String             @unique
+  name              String
+  imageUrl          String?
+  basePriceCents    Int
+  currency          String             @default("IDR")
+  type              ItemType
+  active            Boolean            @default(true)
+  priceFluctuations PriceFluctuation[]
+  orders            Order[]
+}
+
+enum ItemType {
+  DIAMOND
+  CRYSTAL
+  UC
+  CP
+  VP
+  ROBUX
+  COIN
+  PASS
+  PULSA
+}
+
+model PriceFluctuation {
+  id         String   @id @default(cuid())
+  itemId     String
+  item       Item     @relation(fields: [itemId], references: [id])
+  date       DateTime
+  priceCents Int
+  note       String?
+
+  @@unique([itemId, date])
+}
+
+// Orders and payments
+model Order {
+  id              String      @id @default(cuid())
+  userId          String?
+  user            User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  gameId          String
+  game            Game        @relation(fields: [gameId], references: [id])
+  itemId          String
+  item            Item        @relation(fields: [itemId], references: [id])
+  gameUserId      String
+  serverId        String?
+  server          GameServer? @relation(fields: [serverId], references: [id])
+  quantity        Int         @default(1)
+  unitPriceCents  Int
+  totalPriceCents Int
+  status          OrderStatus @default(PENDING)
+  referralCode    String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  payments        Payment[]
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELED
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  orderId     String
+  order       Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method      PaymentMethod
+  amountCents Int
+  phoneNumber String
+  whatsapp    String?
+  status      PaymentStatus @default(PENDING)
+  externalRef String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+enum PaymentMethod {
+  WHATSAPP
+  GOPAY
+  DANA
+  OVO
+  CREDITS
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+// Operators for pulsa
+model Operator {
+  id       String  @id @default(cuid())
+  name     String  @unique
+  imageUrl String?
+  active   Boolean @default(true)
+}
