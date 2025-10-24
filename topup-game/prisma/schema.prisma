@@ -1,0 +1,257 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// =============================
+// Auth (Lucia v3) core tables
+// =============================
+
+model User {
+  id               String   @id @default(cuid())
+  email            String   @unique
+  username         String?  @unique
+  passwordHash     String?
+  // For Lucia username/password auth via Key table. Keep here for convenience
+  displayName      String?
+  imageUrl         String?
+
+  // Roles and memberships
+  role             Role     @default(USER)
+  membershipTier   MembershipTier? // member, vip, sultan
+  membershipExpiry DateTime?
+
+  // Wallet and referral
+  credits          Int      @default(0)
+  referralCode     String   @unique @default(uuid())
+  referredById     String?
+  referredBy       User?    @relation("UserReferralSelf", fields: [referredById], references: [id])
+  referredUsers    User[]   @relation("UserReferralSelf")
+  referralsGiven   Referral[] @relation("UserReferrals")
+  referralsReceived Referral[] @relation("UserAsReferee")
+  creditTxns       CreditTransaction[]
+
+  // Orders
+  orders           Order[]
+
+  // Lucia relations
+  sessions         Session[]
+  keys             Key[]
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeExpires BigInt
+  idleExpires   BigInt
+}
+
+model Key {
+  // Lucia composite key id: `${providerId}:${providerUserId}` but we can store as single string
+  id              String   @id
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hashedPassword  String?
+  primary         Boolean  @default(false)
+  createdAt       DateTime @default(now())
+}
+
+// =============================
+// Catalog: Games, Items, Servers
+// =============================
+
+model Game {
+  id             String   @id @default(cuid())
+  name           String
+  slug           String   @unique
+  description    String?
+  imageUrl       String?
+  active         Boolean  @default(true)
+  requiresServer Boolean  @default(false)
+  playerIdLabel  String   @default("User ID")
+  serverLabel    String   @default("Server")
+
+  items          Item[]
+  servers        Server[]
+  orders         Order[]
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model Item {
+  id            String       @id @default(cuid())
+  gameId        String
+  game          Game         @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  name          String
+  type          ItemType     @default(TOPUP)
+  quantity      Int          @default(0) // e.g., 11, 86, etc
+  basePrice     Int          // in smallest currency unit (IDR rupiah)
+  priceToday    Int          // dynamic price stored daily
+  currency      String       @default("IDR")
+  monthlyPass   Boolean      @default(false)
+  active        Boolean      @default(true)
+  imageUrl      String?
+
+  orders        Order[]
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+}
+
+model Server {
+  id        String  @id @default(cuid())
+  gameId    String
+  game      Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  name      String
+  code      String?
+  region    String?
+  orders    Order[]
+}
+
+// =============================
+// Orders, Payments, Credits, Referrals
+// =============================
+
+model Order {
+  id             String           @id @default(cuid())
+  userId         String?
+  user           User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  gameId         String
+  game           Game             @relation(fields: [gameId], references: [id])
+  itemId         String
+  item           Item             @relation(fields: [itemId], references: [id])
+  playerId       String           // user entered
+  serverText     String?
+  serverId       String?
+  server         Server?          @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  paymentMethod  PaymentMethod
+  amount         Int              // quantity or nominal for pulsa
+  price          Int              // total price at checkout
+  status         OrderStatus      @default(PENDING)
+  paymentRef     String?
+  notes          String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  transactions   PaymentTransaction[]
+  creditTxns     CreditTransaction[]
+  referrals      Referral[]
+}
+
+model PaymentTransaction {
+  id         String         @id @default(cuid())
+  orderId    String
+  order      Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method     PaymentMethod
+  amount     Int
+  status     PaymentStatus  @default(PENDING)
+  provider   String?        // e.g., GOPAY, DANA, OVO, WA
+  reference  String?
+  createdAt  DateTime       @default(now())
+}
+
+model CreditTransaction {
+  id         String         @id @default(cuid())
+  userId     String
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type       CreditType
+  amount     Int
+  orderId    String?
+  order      Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  note       String?
+  createdAt  DateTime       @default(now())
+}
+
+model Referral {
+  id           String   @id @default(cuid())
+  referrerId   String
+  referrer     User     @relation("UserReferrals", fields: [referrerId], references: [id], onDelete: Cascade)
+  refereeId    String
+  referee      User     @relation("UserAsReferee", fields: [refereeId], references: [id], onDelete: Cascade)
+  orderId      String?
+  order        Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  rewardAmount Int      @default(0)
+  createdAt    DateTime @default(now())
+}
+
+// Pulsa catalog
+model Operator {
+  id        String        @id @default(cuid())
+  name      String
+  code      String        @unique
+  active    Boolean       @default(true)
+  products  PulsaProduct[]
+}
+
+model PulsaProduct {
+  id         String   @id @default(cuid())
+  operatorId String
+  operator   Operator @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+  nominal    Int
+  price      Int
+  active     Boolean  @default(true)
+}
+
+// =============================
+// Enums
+// =============================
+
+enum Role {
+  USER
+  VIP
+  RESELLER
+  ADMIN
+}
+
+enum MembershipTier {
+  MEMBER
+  VIP
+  SULTAN
+}
+
+enum ItemType {
+  TOPUP
+  MONTHLY_PASS
+  PULSA
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  PROCESSING
+  COMPLETED
+  CANCELED
+  FAILED
+}
+
+enum PaymentMethod {
+  WHATSAPP
+  GOPAY
+  DANA
+  OVO
+  CREDITS
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum CreditType {
+  EARN
+  SPEND
+  ADJUST
+}
